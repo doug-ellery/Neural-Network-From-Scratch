@@ -1,3 +1,5 @@
+#pragma once
+
 #include "Layer.h"
 #include <vector>
 #include <string>
@@ -5,10 +7,6 @@
 #include <random>
 #include <rmm/device_uvector.hpp>
 #include "MyMatrix.h"
-
-
-#ifndef NEURALNET_H
-#define NEURALNET_H
 
 class NeuralNet{
     rmm::device_uvector<float> inputs, predictions, correctOutputs, startingDelta, transposed_batch;
@@ -38,5 +36,3 @@ class NeuralNet{
         NeuralNet(const NeuralNet&) = delete;
         NeuralNet& operator=(const NeuralNet&) = delete;
 };
-
-#endif

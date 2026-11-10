@@ -1,12 +1,10 @@
+#pragma once
+
 #include <vector>
 #include <string>
 #include <cublas_v2.h>
 #include <rmm/device_uvector.hpp>
 #include "MyMatrix.h"
-
-
-#ifndef LAYER_H
-#define LAYER_H
 
 class Layer{
     rmm::device_uvector<float> weights, biases, a, z, weight_gradients, bias_gradients, delta, m_weights, v_weights, m_biases, v_biases;
@@ -36,5 +34,3 @@ class Layer{
         Layer(const Layer&) = delete;
         Layer& operator=(const Layer&) = delete;
 };
-
-#endif

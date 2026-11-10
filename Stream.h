@@ -1,4 +1,5 @@
 #pragma once
+
 #include <cuda/stream_ref>
 #include <cuda_runtime.h>
 

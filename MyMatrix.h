@@ -1,8 +1,7 @@
+#pragma once
+
 #include <vector>
 #include <cublas_v2.h>
-
-#ifndef MYMATRIX_H
-#define MYMATRIX_H
 
 //Helper macros for CUDA
 #define CUDA_CHECK(call)                                                      \
@@ -58,6 +57,3 @@ __global__ void getSoftmaxSumKernel(const float* __restrict__, float* __restrict
 __global__ void softmaxActivationKernel(float* __restrict__, const float* __restrict__, const float* __restrict__, int, int);
 __global__ void transposeKernel(const float* __restrict__, float* __restrict__, int, int);
 void transposeMatrix(const float*, float*, int, int);
-
-
-#endif
