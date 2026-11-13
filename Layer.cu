@@ -32,7 +32,7 @@ v_biases(nodesNextLayer, default_strm)
     //and in this design, biases is going to be the biases for the next layer, just how the 
     //weights are the weights that take us to the next layer, thus there are n_out biases for 
     //the next layer as each node has one bias
-    //In multiplication, we well treat weights as an n_out x n_in matrix
+    //In multiplication, we will treat weights as an n_out x n_in matrix
     this->lastLayer = lastLayer;
     this->activation_func = activation_func;
     beta_1 = 0.9f;

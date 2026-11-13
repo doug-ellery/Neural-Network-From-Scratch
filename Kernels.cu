@@ -3,97 +3,18 @@
 #include <chrono>
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
-#include "MyMatrix.h"
+#include "Kernels.h"
 #include <curand_kernel.h>
-
-
-
-//multiply two matrices A and B, where A = M x K, B = K x N
-void cudaMultiply(const float* A, const float* B, float* d_C, int M, int N, int K, cublasHandle_t handle, cublasOperation_t opA, cublasOperation_t opB){
-
-    //output array d_C = M x N
-    CUDA_CHECK(cudaMemset(d_C, 0, M*N*sizeof(float)));
-    
-
-    //get leading dimensions for gemm ex
-    int lda = (opB == CUBLAS_OP_N) ? N : K;
-    int ldb = (opA == CUBLAS_OP_N) ? K : M;
-    
-
-    //scalars which cublas uses in the equation C = alpha*A*B + beta*C
-    //we just want C = A*B, so set alpha/beta accordingly
-    const float alpha = 1.0f;
-    const float beta = 0.0f;
-
-    //Cublas uses column major indexing, so we will compute B^t * A^t which equals C^t
-    //which is the column major version of C, so when we read it back into the program,
-    //C^t will become C because C^t is the column major version of C.
-    //Because CUBLAS will automatically interpret A and B as A^t and B^t respectivley,
-    //we just need to feed two the matrices backwards (B then A), making sure to 
-    //also feed the dimensions backwards as well, as opposed to M,N,K
-    CUBLAS_CHECK(cublasSgemm(handle, opB, opA, N, M, K, &alpha, B, lda, A, ldb, &beta, d_C, N));
-    
-    CUDA_CHECK(cudaDeviceSynchronize()); 
-
-}
+#include "DataLayouts.h"
 
 //GPU function to get the index and jump value for a particular thread 
 //to tell it what items it needs to handle
-__device__ void getIndexJump(int& index, int& jump){
+static __device__ void getIndexJump(int& index, int& jump){
     //get a unique index based on thread ID so that each thread handles its own index.
     index = blockIdx.x * blockDim.x + threadIdx.x;
 
     //total number of threads
     jump = blockDim.x * gridDim.x;
-}
-
-//function to get threads per block and number of blocks
-void getThreadsBlocks(int& threadsPerBlock, int& numBlocks, int size){
-    //if we have 1024 elements or less, we can have enough threads in 1 block to handle 
-    //everything
-    if(size <= 1024){
-        //calculate next multiple of 32 (to keep warps full)
-        threadsPerBlock = ((size + 31) / 32) * 32;
-        numBlocks = 1;
-    }
-    //otherwise we can evenly distribute threads among an appropriate number of blocks
-    else{
-        //I might play around with how I distribute the threads in this case and see what 
-        //is most efficient.
-        //highest multiple of 32 for each block
-        threadsPerBlock = 1024;
-        numBlocks = static_cast<int>(ceil((double)size / 1024));
-    }
-}
-
-//Addition stuff, starting with kernel
-//total size of A in A + B = size, A = m x n, but I only need n to extract the row index from
-//it 
-
-__global__ void addKernel(float* __restrict__ A, const float* __restrict__ B, int size, int n){
-    int index, jump;
-    getIndexJump(index, jump);
-    int row = -1;
-    for(int i = index; i < size; i += jump){
-        //figure out what row in A we are in first, this tells us what element to add to it 
-        //from B
-        row = i / n;
-        A[i] = A[i] + B[row];
-    }
-}
-
-//Add an M x N and an M x 1 matrix
-//Effectivley I am adding an M x N matrix to an M x N matrix, but the second matrix is N 
-//identical columns, because it will be N columns of the biases for a given layer, which I
-//need for broadcasting in order to pull off the vectorization
-//Result is stored in A, so that no extra memory is used
-void cudaAdd(float* A, const float* B, int M, int N){
-
-    int threadsPerBlock, numBlocks;
-    getThreadsBlocks(threadsPerBlock, numBlocks, M*N);
-
-    //call adding kernel
-    addKernel<<<numBlocks, threadsPerBlock>>>(A, B, M*N, N);
 }
 
 //Kernel to help initialize the weights for a layer, using He initialization
@@ -140,28 +61,7 @@ __global__ void weightXavierInitializeKernel(float* weights, int size, int n_in,
     }
 }
 
-//ReLU = Rectified Linear Unit => f(x) = max(0, x)
-__global__ void reluActivationKernel(float* layer, int size){
-    int index, jump;
-    getIndexJump(index, jump);
-    for(int i = index; i < size; i += jump){
-        if(layer[i] < 0.0f){
-            layer[i] = 0.0f;
-        }
-    }
-}
-
-void cudaReLUActivation(float* A, int size){
-    int threadsPerBlock, numBlocks;
-    getThreadsBlocks(threadsPerBlock, numBlocks, size);
-
-    //call ReLU kernel
-    reluActivationKernel<<<numBlocks, threadsPerBlock>>>(A, size);
-}
-
-
 //Kernel for calculating the cost function, using cross entropy
-
 __global__ void costKernel(const float* __restrict__ predictions, const float* __restrict__ correctOnes, float* __restrict__ cost, int numSamples, int outputSize){
     int index, jump;
     getIndexJump(index, jump);
@@ -223,7 +123,7 @@ __global__ void scalarMultiplyKernel(float* mat, float scalar, int size){
 }
 
 //for updating either the weights or biases after running back prop
-__global__ void updateParameterKernel(float* __restrict__ params, const float* __restrict__ gradient, float learning_rate, int size, float* __restrict__ momentum, float* __restrict__ variance, float beta_1, float beta_2, float epsilon, int t){
+__global__ void updateParameterKernel(float* __restrict__ params, const float* __restrict__ gradient, float* __restrict__ momentum, float* __restrict__ variance, int size, float learning_rate, float beta_1, float beta_2, float epsilon, int t){
     int index, jump;
     getIndexJump(index, jump);
     for(int i = index; i < size; i += jump){
@@ -253,20 +153,6 @@ __global__ void updateParameterKernel(float* __restrict__ params, const float* _
     }
 }
 
-//adding a new activation function, tanh, which is better at learning curved functions with smaller networks
-__global__ void tanhActivationKernel(float* layer, int size){
-    int index, jump;
-    getIndexJump(index, jump);
-    for(int i = index; i < size; i += jump){
-        layer[i] = tanhf(layer[i]);
-    }
-}
-
-void cudaTanhActivation(float* A, int size){
-    int threadsPerBlock, numBlocks;
-    getThreadsBlocks(threadsPerBlock, numBlocks, size);
-    tanhActivationKernel<<<numBlocks, threadsPerBlock>>>(A, size);
-}
 
 __global__ void tanhPrimeKernel(const float* __restrict__ a, float* __restrict__ delta_l, int n_in, int samples){
     int index, jump;
@@ -276,38 +162,6 @@ __global__ void tanhPrimeKernel(const float* __restrict__ a, float* __restrict__
     }
 }
 
-//find the max value per sample (column) for numerical stability in softmax
-__global__ void getSoftmaxMaxKernel(const float* __restrict__ z, float* __restrict__ maxes, int rows, int cols){
-    int index, jump;
-    getIndexJump(index, jump);
-    for(int col = index; col < cols; col += jump){
-        float max_val = z[col];
-        for(int row = 1; row < rows; row++){
-            max_val = fmaxf(max_val, z[row * cols + col]);
-        }
-        maxes[col] = max_val;
-    }
-}
-
-//to get the sum of all e^(z_j - max) which is needed for numerically stable softmax
-__global__ void getSoftmaxSumKernel(const float* __restrict__ z, float* __restrict__ sums, const float* __restrict__ maxes, int rows, int cols){
-    int index, jump;
-    getIndexJump(index, jump);
-    for(int i = index; i < rows*cols; i += jump){
-        int column_index = i % cols;
-        atomicAdd(&sums[column_index], expf(z[i] - maxes[column_index]));
-    }
-}
-
-//softmax activation to turn outputs into a probability distribution that sums to 1.0
-__global__ void softmaxActivationKernel(float* __restrict__ a, const float* __restrict__ sums, const float* __restrict__ maxes, int rows, int cols){
-    int index, jump;
-    getIndexJump(index, jump);
-    for(int i = index; i < rows*cols; i += jump){
-        int column_index = i % cols;
-        a[i] = expf(a[i] - maxes[column_index]) / sums[column_index];
-    }
-}
 
 // Transpose a rows x cols matrix (row-major) into a cols x rows matrix (row-major)
 __global__ void transposeKernel(const float* __restrict__ in, float* __restrict__ out, int rows, int cols){
@@ -320,9 +174,50 @@ __global__ void transposeKernel(const float* __restrict__ in, float* __restrict_
     }
 }
 
-void transposeMatrix(const float* in, float* out, int rows, int cols){
-    int threadsPerBlock, numBlocks;
-    getThreadsBlocks(threadsPerBlock, numBlocks, rows*cols);
-    transposeKernel<<<numBlocks, threadsPerBlock>>>(in, out, rows, cols);
-    CUDA_CHECK(cudaDeviceSynchronize());
+__global__ void finalizeHiddenLayerKernel(float* __restrict__ z, float* __restrict__ a, const float* __restrict__ biases, int rows, int cols, Activation_funcs af){
+    int index, jump, row = -1;
+    getIndexJump(index, jump);
+    for(int i = index; i < rows*cols; i += jump){
+        //z = rows x cols, biases = rows x 1 to save memory, so just figure out what 
+        //row in z we are in then add that bias
+        row = i / cols;
+        z[i] += biases[row];
+        //copy z into activation, don't activate z
+        a[i] = z[i];
+        //activation time
+        if(af == Activation_funcs::ReLU){
+            if(a[i] < 0.0f){a[i] = 0.0f;}
+        }
+        else if(af == Activation_funcs::Tanh){
+            a[i] = tanhf(a[i]);
+        }
+    }
+}
+
+//bias add + softmax, a and z = rows x cols
+//each thread should be handling one column, or sample of the output, thus there are no race 
+//conditions between columns
+__global__ void finalizeOutputLayerKernel(float* __restrict__ z, float* __restrict__ a, const float* __restrict__ biases, int rows, int cols){
+    int index, jump;
+    getIndexJump(index, jump);
+    for(int col = index; col < cols; col += jump){
+        //add biases
+        for(int row = 0; row < rows; row++){
+            z[row * cols + col] += biases[row];
+        }
+        //get max value from this sample
+        float max_val = z[col];
+        for(int row = 1; row < rows; row++){
+            max_val = fmaxf(max_val, z[row * cols + col]);
+        }
+        //now get softmax sum for this column, clipping the max off
+        float sum = 0.0f;
+        for(int row = 0; row < rows; row++){
+            sum += expf(z[row * cols + col] - max_val);
+        }
+        //copy z to a and apply softmax
+        for(int row = 0; row < rows; row++){
+            a[row * cols + col] = expf(z[row * cols + col] - max_val) / sum;
+        }
+    }
 }
