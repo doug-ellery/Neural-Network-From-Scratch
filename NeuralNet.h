@@ -6,12 +6,12 @@
 #include <cublas_v2.h>
 #include <random>
 #include <rmm/device_uvector.hpp>
-#include "MyMatrix.h"
 
 class NeuralNet{
-    rmm::device_uvector<float> inputs, predictions, correctOutputs, startingDelta, transposed_batch;
+    rmm::device_uvector<float> inputs, predictions, correctOutputs, startingDelta, transposed_batch, all_ones;
     float learning_rate, curr_cost;
-    int numSamples, outputSize, inputSize, batch_size;
+    int numSamples, outputSize, inputSize;
+    static constexpr int batch_size = 1024;
     Activation_funcs activation_func;
     cublasHandle_t handle;
     //host side arrays for the inputs and outputs

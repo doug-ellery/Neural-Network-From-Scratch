@@ -17,9 +17,10 @@ set(CMAKE_CUDA_ARCHITECTURES native)
 add_executable(run
     main.cpp
     DataProcessing.cpp
-    NeuralNet.cu
-    Layer.cu
-    MyMatrix.cu 
+    NeuralNet.cpp
+    Layer.cpp
+    CudaInterface.cu 
+    Kernels.cu
 )
 
 # Link CUDA libraries, RMM, and TBB

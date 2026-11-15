@@ -3,7 +3,6 @@
 #include <algorithm>
 #include "NeuralNet.h"
 #include "DataProcessing.h"
-#include "MyMatrix.h"
 #include <rmm/mr/cuda_memory_resource.hpp>
 #include <rmm/mr/pool_memory_resource.hpp>
 #include <rmm/mr/per_device_resource.hpp>

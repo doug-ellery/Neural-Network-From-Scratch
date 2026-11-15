@@ -101,27 +101,6 @@ __global__ void reluPrimeKernel(const float* __restrict__ z, float* __restrict__
     }
 }
 
-//input = rows x cols, output = rows x 1
-//column sum sums up all items in the same ROW, visiting each column.
-//Assuming output was zero intiialized 
-__global__ void columnSumKernel(const float* __restrict__ input, float* __restrict__ output, int rows, int cols){
-    int index, jump;
-    getIndexJump(index, jump);
-    for(int i = index; i < rows*cols; i += jump){
-        int row = i / cols;
-        atomicAdd(&output[row], input[i]);
-    }
-}
-
-//for multiplying a matrix by a scalar value, which mutliplies each individual item
-__global__ void scalarMultiplyKernel(float* mat, float scalar, int size){
-    int index, jump;
-    getIndexJump(index, jump);
-    for(int i = index; i < size; i += jump){
-        mat[i] *= scalar;
-    }
-}
-
 //for updating either the weights or biases after running back prop
 __global__ void updateParameterKernel(float* __restrict__ params, const float* __restrict__ gradient, float* __restrict__ momentum, float* __restrict__ variance, int size, float learning_rate, float beta_1, float beta_2, float epsilon, int t){
     int index, jump;
@@ -219,5 +198,13 @@ __global__ void finalizeOutputLayerKernel(float* __restrict__ z, float* __restri
         for(int row = 0; row < rows; row++){
             a[row * cols + col] = expf(z[row * cols + col] - max_val) / sum;
         }
+    }
+}
+
+__global__ void fillKernel(float* mat, int size, float val){
+    int index, jump;
+    getIndexJump(index, jump);
+    for(int i = index; i < size; i += jump){
+        mat[i] = val;
     }
 }

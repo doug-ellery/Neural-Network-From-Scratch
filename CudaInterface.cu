@@ -3,6 +3,7 @@
 #include "Kernels.h"
 #include <cmath>
 #include <iostream>
+#include "CudaChecks.h"
 
 //function to get threads per block and number of blocks
 static void getThreadsBlocks(int& threadsPerBlock, int& numBlocks, int size){
@@ -24,7 +25,8 @@ static void getThreadsBlocks(int& threadsPerBlock, int& numBlocks, int size){
 }
 
 //multiply two matrices A and B, where A = M x K, B = K x N, after any relevant transposes
-void gpu::matMul(CMatF A, CMatF B, MatF C, cublasHandle_t handle, cublasOperation_t opA, cublasOperation_t opB){
+//added option to have a scalar in front as well
+void gpu::matMul(CMatF A, CMatF B, MatF C, cublasHandle_t handle, cublasOperation_t opA, cublasOperation_t opB, float scalar){
     //dimensions, acounting for traasnpose op
     int M = (opA == CUBLAS_OP_N) ? A.rows : A.cols;
     int K = (opA == CUBLAS_OP_N) ? A.cols : A.rows;
@@ -36,7 +38,7 @@ void gpu::matMul(CMatF A, CMatF B, MatF C, cublasHandle_t handle, cublasOperatio
 
     //scalars which cublas uses in the equation C = alpha*A*B + beta*C
     //we just want C = A*B, so set alpha/beta accordingly
-    const float alpha = 1.0f;
+    const float alpha = scalar;
     const float beta = 0.0f;
 
     //Cublas uses column major indexing, so we will compute B^t * A^t which equals C^t
@@ -52,9 +54,7 @@ void gpu::matMul(CMatF A, CMatF B, MatF C, cublasHandle_t handle, cublasOperatio
 //initialize weights depending on activation func used
 void gpu::initializeWeights(MatF weights, unsigned long seed, Activation_funcs af){
     //weights = n_out x n_in
-    int n_in = weights.cols;
-    int n_out = weights.rows;
-    int threadsPerBlock, numBlocks;
+    int threadsPerBlock, numBlocks, n_in = weights.cols;
     getThreadsBlocks(threadsPerBlock, numBlocks, weights.size());
     if(af == Activation_funcs::ReLU){
         weightHeInitializeKernel<<<numBlocks, threadsPerBlock>>>(weights.data, weights.size(), n_in, seed);
@@ -85,19 +85,10 @@ void gpu::startingDelta(CMatF preds, CMatF answers, MatF delta){
 }
 
 //applying the relu derivative rule (1 or 0) to get the delta for a layer
-void gpu::reLUDelta(CMatF z, MatF delta){
+void gpu::reluDelta(CMatF z, MatF delta){
     int threadsPerBlock, numBlocks, n_in = z.rows, numSamples = z.cols;
     getThreadsBlocks(threadsPerBlock, numBlocks, z.size());
     reluPrimeKernel<<<numBlocks, threadsPerBlock>>>(z.data, delta.data, n_in, numSamples);
-}
-
-//sum up items in same row
-void gpu::columnSum(CMatF input, MatF output){
-    //zero out sums first
-    CUDA_CHECK(cudaMemset(output.data, 0, output.size() * sizeof(float)));
-    int threadsPerBlock, numBlocks, rows = input.rows, cols = input.cols;
-    getThreadsBlocks(threadsPerBlock, numBlocks, input.size());
-    columnSumKernel<<<numBlocks, threadsPerBlock>>>(input.data, output.data, rows, cols);
 }
 
 //interface to add the bias and apply the activation function
@@ -114,13 +105,6 @@ void gpu::finalizeOutputLayer(MatF z, MatF a, CMatF biases){
     //one thread per column, not per item
     getThreadsBlocks(threadsPerBlock, numBlocks, cols);
     finalizeOutputLayerKernel<<<numBlocks, threadsPerBlock>>>(z.data, a.data, biases.data, rows, cols);
-}
-
-//multiply matirx by a constant
-void gpu::scalarMul(MatF mat, float scalar){
-    int threadsPerBlock, numBlocks, size = mat.size();
-    getThreadsBlocks(threadsPerBlock, numBlocks, size);
-    scalarMultiplyKernel<<<numBlocks, threadsPerBlock>>>(mat.data, scalar, size);
 }
 
 //update parameters using ADAM
@@ -142,4 +126,10 @@ void gpu::transpose(CMatF in, MatF out){
     int threadsPerBlock, numBlocks, rows = in.rows, cols = in.cols;
     getThreadsBlocks(threadsPerBlock, numBlocks, in.size());
     transposeKernel<<<numBlocks, threadsPerBlock>>>(in.data, out.data, rows, cols);
+}
+
+void gpu::fill(MatF mat, float val){
+    int threadsPerBlock, numBlocks;
+    getThreadsBlocks(threadsPerBlock, numBlocks, mat.size());
+    fillKernel<<<numBlocks, threadsPerBlock>>>(mat.data, mat.size(), val);
 }

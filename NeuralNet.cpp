@@ -1,6 +1,5 @@
 #include "NeuralNet.h"
 #include "Layer.h"
-#include "MyMatrix.h"
 #include <cuda_runtime.h>
 #include <iostream>
 #include <climits>
@@ -14,6 +13,9 @@
 #include "Stream.h"
 #include <algorithm>
 #include <execution>
+#include "CudaInterface.h"
+#include "CudaChecks.h"
+
 
 
 NeuralNet::NeuralNet(int numHiddenLayers, int nodesPerHiddenLayer, int inputSize, int outputSize, int numSamples, std::vector<float>& data, std::vector<float>& outputs, Activation_funcs activation_func)
@@ -21,7 +23,8 @@ NeuralNet::NeuralNet(int numHiddenLayers, int nodesPerHiddenLayer, int inputSize
 predictions(outputSize*numSamples, default_strm),
 correctOutputs(outputSize*numSamples, default_strm),
 startingDelta(outputSize*numSamples, default_strm),
-transposed_batch(0, default_strm)
+transposed_batch(inputSize*batch_size, default_strm),
+all_ones(batch_size, default_strm)
 {
     this->numSamples = numSamples;
     this->outputSize = outputSize;
@@ -34,8 +37,8 @@ transposed_batch(0, default_strm)
     //Enable tensor cores to be used
     CUBLAS_CHECK(cublasSetMathMode(handle, CUBLAS_TENSOR_OP_MATH));
     Layer::handle = handle;
-    batch_size = 1024;
-    transposed_batch.resize(inputSize*batch_size, default_strm);
+    //fill all_ones with ones
+    gpu::fill({all_ones.data(), batch_size, 1}, 1.0f);
     //create input layer weights
     layers.reserve(numHiddenLayers + 1);
     layers.push_back(Layer(inputSize, nodesPerHiddenLayer, numSamples, false, activation_func, 0));
@@ -76,26 +79,18 @@ void NeuralNet::forwardPass(const float* batch_input){
 }
 
 void NeuralNet::getStartingDelta(const float* batch_output){
-    int threadsPerBlock, numBlocks;
-    getThreadsBlocks(threadsPerBlock, numBlocks, batch_size*outputSize);
-
-    //call starting delta kernel
-    startingDeltaKernel<<<numBlocks, threadsPerBlock>>>(predictions.data(), batch_output, startingDelta.data(), batch_size, outputSize);
-
+    gpu::startingDelta({predictions.data(), outputSize, batch_size}, 
+    {batch_output, batch_size, outputSize}, 
+    {startingDelta.data(), outputSize, batch_size});
 }
 
 
 void NeuralNet::getCost(const float* batch_output){
-    //init cost (yes it is this verbose just to get a 0.0 value onto the gpu)
+    //calculating the cost
     rmm::device_scalar<float> cost(default_strm);
-    cost.set_value_to_zero_async(default_strm);
-    
-    //get threads per block and number of blocks
-    int threadsPerBlock, numBlocks;
-    getThreadsBlocks(threadsPerBlock, numBlocks, batch_size*outputSize);
-
-    //call cost kernel
-    costKernel<<<numBlocks, threadsPerBlock>>>(predictions.data(), batch_output, cost.data(), batch_size, outputSize);
+    gpu::cost({predictions.data(), outputSize, batch_size}, 
+    {batch_output, batch_size, outputSize}, 
+    {cost.data(), 1, 1});
     curr_cost = cost.value(default_strm);
 }
 
@@ -127,7 +122,7 @@ void NeuralNet::backProp(int t, const float* batch_input, const float* batch_out
     for(int i = layers.size() - 1; i >= 0; i--){
         //calculate gradients
         layers[i].getWeightGradients(delta_l, a_l_minus_one, batch_size);
-        layers[i].getBiasGradients(delta_l, batch_size);
+        layers[i].getBiasGradients(delta_l, {all_ones.data(), batch_size, 1});
 
         //update based on those gradients
         layers[i].updateWeights(learning_rate, t);
@@ -166,7 +161,7 @@ void NeuralNet::train(){
             const float * batch_input = inputs.data() + batch * batch_size * inputSize;
             const float * batch_output = correctOutputs.data() + batch * batch_size * outputSize;
             // MNIST data is sample-major (batch_size x inputSize); transpose to feature-major (inputSize x batch_size)
-            transposeMatrix(batch_input, transposed_batch.data(), batch_size, inputSize);
+            gpu::transpose({batch_input, batch_size, inputSize}, {transposed_batch.data(), inputSize, batch_size});
             forwardPass(transposed_batch.data());
             backProp(t, transposed_batch.data(), batch_output);
             epoch_cost += curr_cost;
@@ -182,7 +177,7 @@ std::vector<float> NeuralNet::predict(const std::vector<float>& prediction_input
     CUDA_CHECK(cudaMemcpy(raw_input.data(), prediction_inputs.data(), prediction_inputs.size()*sizeof(float), cudaMemcpyHostToDevice));
     // Transpose from sample-major (num_predictions x inputSize) to feature-major (inputSize x num_predictions)
     rmm::device_uvector<float> transposed_pred(inputSize*num_predictions, default_strm);
-    transposeMatrix(raw_input.data(), transposed_pred.data(), num_predictions, inputSize);
+    gpu::transpose({raw_input.data(), num_predictions, inputSize}, {transposed_pred.data(), inputSize, num_predictions});
     //same logic as forward pass
     const float* prev = layers[0].getNextLayer(transposed_pred.data(), num_predictions);
     const float* curr = nullptr;
@@ -192,7 +187,7 @@ std::vector<float> NeuralNet::predict(const std::vector<float>& prediction_input
     }
     // Transpose result from feature-major (outputSize x num_predictions) to sample-major (num_predictions x outputSize)
     rmm::device_uvector<float> transposed_out(outputSize*num_predictions, default_strm);
-    transposeMatrix(prev, transposed_out.data(), outputSize, num_predictions);
+    gpu::transpose({prev, outputSize, num_predictions}, {transposed_out.data(), num_predictions, outputSize});
     std::vector<float> outVec(outputSize*num_predictions);
     CUDA_CHECK(cudaMemcpy(outVec.data(), transposed_out.data(), outputSize*num_predictions*sizeof(float), cudaMemcpyDeviceToHost));
     return outVec;

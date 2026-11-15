@@ -4,7 +4,7 @@
 #include <string>
 #include <cublas_v2.h>
 #include <rmm/device_uvector.hpp>
-#include "MyMatrix.h"
+#include "DataLayouts.h"
 
 class Layer{
     rmm::device_uvector<float> weights, biases, a, z, weight_gradients, bias_gradients, delta, m_weights, v_weights, m_biases, v_biases;
@@ -22,7 +22,7 @@ class Layer{
         Layer(Layer&& other) noexcept = default;
         const float* getNextLayer(const float*, int);
         void getWeightGradients(const float*, const float*, int);
-        void getBiasGradients(const float*, int);
+        void getBiasGradients(const float*, CMatF);
         const float * getActivation() const;
         const float* calculateDelta(const float*, const float*, int);
         const float * getDelta() const;
