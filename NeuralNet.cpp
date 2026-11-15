@@ -3,28 +3,24 @@
 #include <cuda_runtime.h>
 #include <iostream>
 #include <climits>
-#include <string>
 #include <cublas_v2.h>
-#include <numeric>
 #include <random>
 #include <rmm/device_uvector.hpp>
-#include <rmm/device_scalar.hpp>
-#include <rmm/cuda_stream_view.hpp> 
+#include <rmm/device_scalar.hpp> 
 #include "Stream.h"
-#include <algorithm>
-#include <execution>
 #include "CudaInterface.h"
 #include "CudaChecks.h"
 
 
 
-NeuralNet::NeuralNet(int numHiddenLayers, int nodesPerHiddenLayer, int inputSize, int outputSize, int numSamples, std::vector<float>& data, std::vector<float>& outputs, Activation_funcs activation_func)
+NeuralNet::NeuralNet(int numHiddenLayers, int nodesPerHiddenLayer, int inputSize, int outputSize, int numSamples, const std::vector<float>& data, const std::vector<float>& outputs, Activation_funcs activation_func)
 :inputs(inputSize*numSamples, default_strm),
-predictions(outputSize*numSamples, default_strm),
 correctOutputs(outputSize*numSamples, default_strm),
-startingDelta(outputSize*numSamples, default_strm),
+startingDelta(outputSize*batch_size, default_strm),
 transposed_batch(inputSize*batch_size, default_strm),
-all_ones(batch_size, default_strm)
+all_ones(batch_size, default_strm),
+batch_outputs(outputSize*batch_size, default_strm),
+sample_indices(numSamples, default_strm)
 {
     this->numSamples = numSamples;
     this->outputSize = outputSize;
@@ -39,6 +35,8 @@ all_ones(batch_size, default_strm)
     Layer::handle = handle;
     //fill all_ones with ones
     gpu::fill({all_ones.data(), batch_size, 1}, 1.0f);
+    //fill indices
+    gpu::iota({sample_indices.data(), numSamples, 1});
     //create input layer weights
     layers.reserve(numHiddenLayers + 1);
     layers.push_back(Layer(inputSize, nodesPerHiddenLayer, numSamples, false, activation_func, 0));
@@ -53,14 +51,6 @@ all_ones(batch_size, default_strm)
     CUDA_CHECK(cudaMemcpy(inputs.data(), data.data(), inputSize * numSamples * sizeof(float), cudaMemcpyHostToDevice));
     //get outputs onto GPU
     CUDA_CHECK(cudaMemcpy(correctOutputs.data(), outputs.data(), outputSize*numSamples*sizeof(float), cudaMemcpyHostToDevice));
-    //make host side inputs and outputs, without making copies because these could be very large
-    h_inputs = std::move(data);
-    h_outputs = std::move(outputs);
-    shuffled_inputs.resize(h_inputs.size());
-    shuffled_outputs.resize(h_outputs.size());
-    h_inputs_indices.resize(numSamples);
-    //fill h_inputs_indices with values 0 -> numSamples - 1, each index maps to one sample in h_inputs that will be shuffled later
-    std::iota(h_inputs_indices.begin(), h_inputs_indices.end(), 0);
     //random seed for std::shuffle
     std::random_device rd;
     rng = std::mt19937{rd()};
@@ -68,28 +58,28 @@ all_ones(batch_size, default_strm)
 }
 
 
-void NeuralNet::forwardPass(const float* batch_input){
-    const float* prev = layers[0].getNextLayer(batch_input, batch_size);
+void NeuralNet::forwardPass(){
+    const float* prev = layers[0].getNextLayer(transposed_batch.data(), batch_size);
     const float* curr = nullptr;
     for(int i = 1; i < layers.size(); i++){
         curr = layers[i].getNextLayer(prev, batch_size);
         prev = curr;
     }
-    CUDA_CHECK(cudaMemcpy(predictions.data(), prev, batch_size*outputSize*sizeof(float), cudaMemcpyDeviceToDevice));
 }
 
-void NeuralNet::getStartingDelta(const float* batch_output){
-    gpu::startingDelta({predictions.data(), outputSize, batch_size}, 
-    {batch_output, batch_size, outputSize}, 
+//activation for last layer is the predictions
+void NeuralNet::getStartingDelta(){
+    gpu::startingDelta({layers.back().getActivation(), outputSize, batch_size}, 
+    {batch_outputs.data(), batch_size, outputSize}, 
     {startingDelta.data(), outputSize, batch_size});
 }
 
 
-void NeuralNet::getCost(const float* batch_output){
+void NeuralNet::getCost(){
     //calculating the cost
     rmm::device_scalar<float> cost(default_strm);
-    gpu::cost({predictions.data(), outputSize, batch_size}, 
-    {batch_output, batch_size, outputSize}, 
+    gpu::cost({layers.back().getActivation(), outputSize, batch_size}, 
+    {batch_outputs.data(), batch_size, outputSize}, 
     {cost.data(), 1, 1});
     curr_cost = cost.value(default_strm);
 }
@@ -113,12 +103,12 @@ void NeuralNet::getAllDeltas(){
 }
 
 
-void NeuralNet::backProp(int t, const float* batch_input, const float* batch_output){
-    getCost(batch_output);
-    getStartingDelta(batch_output);
+void NeuralNet::backProp(int t){
+    getCost();
+    getStartingDelta();
     getAllDeltas();
     const float* delta_l = startingDelta.data();
-    const float* a_l_minus_one = layers.size() == 1 ? batch_input : layers[layers.size() - 2].getActivation();
+    const float* a_l_minus_one = layers.size() == 1 ? transposed_batch.data() : layers[layers.size() - 2].getActivation();
     for(int i = layers.size() - 1; i >= 0; i--){
         //calculate gradients
         layers[i].getWeightGradients(delta_l, a_l_minus_one, batch_size);
@@ -129,7 +119,7 @@ void NeuralNet::backProp(int t, const float* batch_input, const float* batch_out
         layers[i].updateBiases(learning_rate, t);
         delta_l = layers[i].getDelta();
         if(i != 0){
-            a_l_minus_one = i == 1 ? batch_input : layers[i - 2].getActivation();
+            a_l_minus_one = i == 1 ? transposed_batch.data() : layers[i - 2].getActivation();
         }
     }
 }
@@ -139,31 +129,22 @@ void NeuralNet::train(){
     int t = 1;
     int num_batches = numSamples / batch_size;
     for(int epoch = 0; epoch < 30; epoch++){
-        //Shuffle inputs and correctOutputs
-        std::shuffle(h_inputs_indices.begin(), h_inputs_indices.end(), rng);
-        //use these shuffled indices to shuffle the arrays using std::copy
-        //we aren't necessarily just moving one number over, we are copying one input/output 
-        //sample at a time, which is inputSize and outputSize number of elements
-        //using std::for_each & std::execution::par to parallelize over 60000 samples
-        std::for_each(std::execution::par, h_inputs_indices.begin(), h_inputs_indices.end(), 
-        //copy logic
-        [&](const int& src){
-            //ptr arithmetic to figure out what index in h_inputs_indices we are at
-            size_t i = &src - h_inputs_indices.data();
-            std::copy(h_inputs.begin() + src * inputSize, h_inputs.begin() + src * inputSize + inputSize, shuffled_inputs.begin() + i * inputSize);
-            std::copy(h_outputs.begin() + src * outputSize, h_outputs.begin() + src * outputSize + outputSize, shuffled_outputs.begin() + i * outputSize);
-        });
-        //copy the shuffled versions of inputs and outputs onto the GPU
-        CUDA_CHECK(cudaMemcpy(inputs.data(), shuffled_inputs.data(), inputSize * numSamples * sizeof(float), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(correctOutputs.data(), shuffled_outputs.data(), outputSize * numSamples * sizeof(float), cudaMemcpyHostToDevice));
+        //shuffle gpu indices
+        gpu::shuffle({sample_indices.data(), numSamples, 1}, rng());
         float epoch_cost = 0.0f;
         for(int batch = 0; batch < num_batches; batch++){
-            const float * batch_input = inputs.data() + batch * batch_size * inputSize;
-            const float * batch_output = correctOutputs.data() + batch * batch_size * outputSize;
-            // MNIST data is sample-major (batch_size x inputSize); transpose to feature-major (inputSize x batch_size)
-            gpu::transpose({batch_input, batch_size, inputSize}, {transposed_batch.data(), inputSize, batch_size});
-            forwardPass(transposed_batch.data());
-            backProp(t, transposed_batch.data(), batch_output);
+            //get to correct spot in indices
+            const int* batch_indices = sample_indices.data() + batch * batch_size;
+            //gather the batch based on shuffled indices
+            gpu::gatherBatch({inputs.data(), numSamples, inputSize}, 
+            {transposed_batch.data(), inputSize, batch_size}, 
+            {batch_indices, 1, batch_size});
+            //gather corresponding outputs
+            gpu::gatherLabels({correctOutputs.data(), numSamples, outputSize}, 
+            {batch_outputs.data(), batch_size, outputSize}, 
+            {batch_indices, 1, batch_size});
+            forwardPass();
+            backProp(t);
             epoch_cost += curr_cost;
             t++;
         }

@@ -1,12 +1,10 @@
-#include <vector>
+
 #include "Layer.h"
 #include <iostream>
 #include "CudaInterface.h"
 #include <ctime>
 #include <cuda_runtime.h>
-#include <string>
 #include <rmm/device_uvector.hpp>
-#include <rmm/cuda_stream_view.hpp>
 #include "Stream.h"
 #include "DataLayouts.h"
 #include "CudaChecks.h"
@@ -14,10 +12,7 @@
 cublasHandle_t Layer::handle;
 
 Layer::Layer(int nodesThisLayer, int nodesNextLayer, int numSamples, bool lastLayer, Activation_funcs activation_func, int index)
-:n_out(nodesNextLayer),
-n_in(nodesThisLayer),
-samples(numSamples),
-weights(nodesThisLayer*nodesNextLayer, default_strm),
+:weights(nodesThisLayer*nodesNextLayer, default_strm),
 biases(nodesNextLayer, default_strm),
 a(nodesNextLayer*numSamples, default_strm),
 z(nodesNextLayer*numSamples, default_strm),
@@ -35,6 +30,8 @@ v_biases(nodesNextLayer, default_strm)
     //weights are the weights that take us to the next layer, thus there are n_out biases for 
     //the next layer as each node has one bias
     //In multiplication, we will treat weights as an n_out x n_in matrix
+    n_out = nodesNextLayer;
+    n_in = nodesThisLayer;
     this->lastLayer = lastLayer;
     this->activation_func = activation_func;
     beta_1 = 0.9f;

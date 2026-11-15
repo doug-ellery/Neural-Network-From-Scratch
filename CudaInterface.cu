@@ -4,6 +4,11 @@
 #include <cmath>
 #include <iostream>
 #include "CudaChecks.h"
+#include <cstdint>
+#include <thrust/shuffle.h>
+#include <thrust/random.h>
+#include <thrust/execution_policy.h>
+#include <thrust/device_ptr.h>
 
 //function to get threads per block and number of blocks
 static void getThreadsBlocks(int& threadsPerBlock, int& numBlocks, int size){
@@ -48,7 +53,6 @@ void gpu::matMul(CMatF A, CMatF B, MatF C, cublasHandle_t handle, cublasOperatio
     //we just need to feed two the matrices backwards (B then A), making sure to 
     //also feed the dimensions backwards as well, as opposed to M,N,K
     CUBLAS_CHECK(cublasSgemm(handle, opB, opA, N, M, K, &alpha, B.data, lda, A.data, ldb, &beta, C.data, N));
-    CUDA_CHECK(cudaDeviceSynchronize()); 
 }
 
 //initialize weights depending on activation func used
@@ -132,4 +136,34 @@ void gpu::fill(MatF mat, float val){
     int threadsPerBlock, numBlocks;
     getThreadsBlocks(threadsPerBlock, numBlocks, mat.size());
     fillKernel<<<numBlocks, threadsPerBlock>>>(mat.data, mat.size(), val);
+}
+
+//fill index array with 0..N-1
+void gpu::iota(MatI mat){
+    int threadsPerBlock, numBlocks, size = mat.size();
+    getThreadsBlocks(threadsPerBlock, numBlocks, size);
+    iotaKernel<<<numBlocks, threadsPerBlock>>>(mat.data, size);
+}
+
+//shuffle the index array
+void gpu::shuffle(MatI mat, uint32_t seed){
+    //use thrust::shuffle for this
+    thrust::device_ptr<int> first = thrust::device_pointer_cast(mat.data);
+    thrust::shuffle(thrust::device, first, first + mat.size(), thrust::default_random_engine(seed));
+}
+
+//gather a batch from the whole data set (sample major) into a feature major layout
+//batch = input_size x batch_size
+void gpu::gatherBatch(CMatF src, MatF batch, CMatI indices){
+    int threadsPerBlock, numBlocks, input_size = batch.rows, batch_size = batch.cols;
+    getThreadsBlocks(threadsPerBlock, numBlocks, batch.size());
+    gatherBatchKernel<<<numBlocks, threadsPerBlock>>>(src.data, batch.data, indices.data, input_size, batch_size);
+}
+
+//same thing as above but gathering the corresponding labels, no transpose this time we handle 
+// that with how we index for our delta calculation
+void gpu::gatherLabels(CMatF src_outputs, MatF batch_outputs, CMatI indices){
+    int threadsPerBlock, numBlocks, output_size = batch_outputs.cols, batch_size = batch_outputs.rows;
+    getThreadsBlocks(threadsPerBlock, numBlocks, batch_outputs.size());
+    gatherLabelsKernel<<<numBlocks, threadsPerBlock>>>(src_outputs.data, batch_outputs.data, indices.data, output_size, batch_size);
 }

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <vector>
-#include <string>
 #include <cublas_v2.h>
 #include <rmm/device_uvector.hpp>
 #include "DataLayouts.h"

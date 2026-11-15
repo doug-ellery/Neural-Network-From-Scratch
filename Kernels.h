@@ -13,3 +13,6 @@ __global__ void transposeKernel(const float* __restrict__, float* __restrict__, 
 __global__ void finalizeHiddenLayerKernel(float* __restrict__, float* __restrict__, const float* __restrict__, int, int, Activation_funcs);
 __global__ void finalizeOutputLayerKernel(float* __restrict__, float* __restrict__, const float* __restrict__, int, int);
 __global__ void fillKernel(float*, int, float);
+__global__ void iotaKernel(int*, int);
+__global__ void gatherBatchKernel(const float*, float*, const int*, int, int);
+__global__ void gatherLabelsKernel(const float*, float*, const int*, int, int);

@@ -1,8 +1,4 @@
-#include <iostream>
-#include <math.h>
-#include <chrono>
 #include <cuda_runtime.h>
-#include <cublas_v2.h>
 #include "Kernels.h"
 #include <curand_kernel.h>
 #include "DataLayouts.h"
@@ -21,21 +17,17 @@ static __device__ void getIndexJump(int& index, int& jump){
 __global__ void weightHeInitializeKernel(float* weights, int size, int n_in, unsigned long seed){
     int index, jump;
     getIndexJump(index, jump);
-    if(index < size){
-        for(int i = index; i < size; i += jump){
-            //create RNG state
-            curandState state;
-            curand_init(seed, i, 0, &state);
-
-            //He Normal Scaling, which works by using the property that for a standard
-            //gaussian RV, X = N(0,1), if we multiply by a we get a*X = N(0,a^2). For He normal,
-            //we want the random variable: N(0,2/n_in), so we can multiply the standard gaussian 
-            //by sqrt(2/n_in) to get this. 
-            float sigma = sqrtf(2.0f / n_in);
-            float rand_num = curand_normal(&state);
-            weights[i] = rand_num * sigma;
-
-        }
+    for(int i = index; i < size; i += jump){
+        //create RNG state
+        curandState state;
+        curand_init(seed, i, 0, &state);
+        //He Normal Scaling, which works by using the property that for a standard
+        //gaussian RV, X = N(0,1), if we multiply by a we get a*X = N(0,a^2). For He normal,
+        //we want the random variable: N(0,2/n_in), so we can multiply the standard gaussian 
+        //by sqrt(2/n_in) to get this. 
+        float sigma = sqrtf(2.0f / n_in);
+        float rand_num = curand_normal(&state);
+        weights[i] = rand_num * sigma;
     }
 }
 
@@ -43,21 +35,17 @@ __global__ void weightHeInitializeKernel(float* weights, int size, int n_in, uns
 __global__ void weightXavierInitializeKernel(float* weights, int size, int n_in, unsigned long seed){
     int index, jump;
     getIndexJump(index, jump);
-    if(index < size){
-        for(int i = index; i < size; i += jump){
-            //create RNG state
-            curandState state;
-            curand_init(seed, i, 0, &state);
-
-            //Xavier Normal Scaling, which works by using the property that for a standard
-            //gaussian RV, X = N(0,1), if we multiply by a we get a*X = N(0,a^2). For He normal,
-            //we want the random variable: N(0,1.0/n_in), so we can multiply the standard gaussian 
-            //by sqrt(1.0/n_in) to get this. 
-            float sigma = sqrtf(1.0f / n_in);
-            float rand_num = curand_normal(&state);
-            weights[i] = rand_num * sigma;
-
-        }
+    for(int i = index; i < size; i += jump){
+        //create RNG state
+        curandState state;
+        curand_init(seed, i, 0, &state);
+        //Xavier Normal Scaling, which works by using the property that for a standard
+        //gaussian RV, X = N(0,1), if we multiply by a we get a*X = N(0,a^2). For He normal,
+        //we want the random variable: N(0,1.0/n_in), so we can multiply the standard gaussian 
+        //by sqrt(1.0/n_in) to get this. 
+        float sigma = sqrtf(1.0f / n_in);
+        float rand_num = curand_normal(&state);
+        weights[i] = rand_num * sigma;
     }
 }
 
@@ -206,5 +194,40 @@ __global__ void fillKernel(float* mat, int size, float val){
     getIndexJump(index, jump);
     for(int i = index; i < size; i += jump){
         mat[i] = val;
+    }
+}
+
+//fill matrix with 0..N-1 indexes
+__global__ void iotaKernel(int* mat, int size){
+    int index, jump;
+    getIndexJump(index, jump);
+    for(int i = index; i < size; i += jump){
+        mat[i] = i;
+    }
+}
+
+//gather batch into feature major order, batch = input_size x batch_size
+__global__ void gatherBatchKernel(const float* src, float* batch, const int* indices, int input_size, int batch_size){
+    int index, jump;
+    getIndexJump(index, jump);
+    for(int i = index; i < input_size * batch_size; i += jump){
+        //treat this as a 2D index, with the row corresponding to which feature, and the col corresponding to which sample
+        int feature = i / batch_size;
+        int sample = i % batch_size;
+        int src_sample = indices[sample];
+        batch[i] = src[src_sample * input_size + feature];
+    }
+}
+
+//gather batches outputs, but no transpose needed, just keep it in sample major order
+__global__ void gatherLabelsKernel(const float* src_outputs, float* batch_outputs, const int* indices, int output_size, int batch_size){
+    int index, jump;
+    getIndexJump(index, jump);
+    for(int i = index; i < output_size * batch_size; i += jump){
+        //no transpose, so the row is which output, and the col is the class within the output
+        int output_class = i % output_size;
+        int output = i / output_size;
+        int src_output = indices[output];
+        batch_outputs[i] = src_outputs[src_output * output_size + output_class];
     }
 }

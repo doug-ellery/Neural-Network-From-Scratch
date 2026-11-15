@@ -11,6 +11,8 @@ struct MatView{
 //The versions I will actually be using
 using MatF = MatView<float>;
 using CMatF = MatView<const float>;
+using MatI = MatView<int>;
+using CMatI = MatView<const int>;
 
 //enum for activation function options
 enum Activation_funcs{
