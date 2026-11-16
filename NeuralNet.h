@@ -5,11 +5,13 @@
 #include <cublas_v2.h>
 #include <random>
 #include <rmm/device_uvector.hpp>
+#include <rmm/device_scalar.hpp>
 
 class NeuralNet{
     rmm::device_uvector<float> inputs, correctOutputs, startingDelta, transposed_batch, all_ones, batch_outputs;
     rmm::device_uvector<int> sample_indices;
-    float learning_rate, curr_cost;
+    rmm::device_scalar<float> epoch_cost;
+    float learning_rate;
     int numSamples, outputSize, inputSize;
     static constexpr int batch_size = 1024;
     Activation_funcs activation_func;

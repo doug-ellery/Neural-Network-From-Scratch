@@ -2,7 +2,6 @@
 #include "Layer.h"
 #include <cuda_runtime.h>
 #include <iostream>
-#include <climits>
 #include <cublas_v2.h>
 #include <random>
 #include <rmm/device_uvector.hpp>
@@ -10,6 +9,7 @@
 #include "Stream.h"
 #include "CudaInterface.h"
 #include "CudaChecks.h"
+#include <cmath>
 
 
 
@@ -20,14 +20,14 @@ startingDelta(outputSize*batch_size, default_strm),
 transposed_batch(inputSize*batch_size, default_strm),
 all_ones(batch_size, default_strm),
 batch_outputs(outputSize*batch_size, default_strm),
-sample_indices(numSamples, default_strm)
+sample_indices(numSamples, default_strm),
+epoch_cost(default_strm)
 {
     this->numSamples = numSamples;
     this->outputSize = outputSize;
     this->inputSize = inputSize;
     this->activation_func = activation_func;
     learning_rate = 0.001f;
-    curr_cost = INT_MAX;
     CUBLAS_CHECK(cublasCreate(&handle));
 
     //Enable tensor cores to be used
@@ -39,15 +39,15 @@ sample_indices(numSamples, default_strm)
     gpu::iota({sample_indices.data(), numSamples, 1});
     //create input layer weights
     layers.reserve(numHiddenLayers + 1);
-    layers.push_back(Layer(inputSize, nodesPerHiddenLayer, numSamples, false, activation_func, 0));
+    layers.push_back(Layer(inputSize, nodesPerHiddenLayer, batch_size, false, activation_func, 0));
     int i = 0;
     //create hidden layer weights
     while(i < numHiddenLayers - 1){
-        layers.push_back(Layer(nodesPerHiddenLayer, nodesPerHiddenLayer, numSamples, false, activation_func, i + 1));
+        layers.push_back(Layer(nodesPerHiddenLayer, nodesPerHiddenLayer, batch_size, false, activation_func, i + 1));
         i++;
     }
     //create weights that take us to output layer
-    layers.push_back(Layer(nodesPerHiddenLayer, outputSize, numSamples, true, activation_func, i + 1));
+    layers.push_back(Layer(nodesPerHiddenLayer, outputSize, batch_size, true, activation_func, i + 1));
     CUDA_CHECK(cudaMemcpy(inputs.data(), data.data(), inputSize * numSamples * sizeof(float), cudaMemcpyHostToDevice));
     //get outputs onto GPU
     CUDA_CHECK(cudaMemcpy(correctOutputs.data(), outputs.data(), outputSize*numSamples*sizeof(float), cudaMemcpyHostToDevice));
@@ -77,11 +77,9 @@ void NeuralNet::getStartingDelta(){
 
 void NeuralNet::getCost(){
     //calculating the cost
-    rmm::device_scalar<float> cost(default_strm);
     gpu::cost({layers.back().getActivation(), outputSize, batch_size}, 
     {batch_outputs.data(), batch_size, outputSize}, 
-    {cost.data(), 1, 1});
-    curr_cost = cost.value(default_strm);
+    {epoch_cost.data(), 1, 1});
 }
 
 void NeuralNet::getAllDeltas(){
@@ -131,7 +129,8 @@ void NeuralNet::train(){
     for(int epoch = 0; epoch < 30; epoch++){
         //shuffle gpu indices
         gpu::shuffle({sample_indices.data(), numSamples, 1}, rng());
-        float epoch_cost = 0.0f;
+        //whoever made this function name needs to be banned
+        epoch_cost.set_value_to_zero_async(default_strm);
         for(int batch = 0; batch < num_batches; batch++){
             //get to correct spot in indices
             const int* batch_indices = sample_indices.data() + batch * batch_size;
@@ -145,32 +144,37 @@ void NeuralNet::train(){
             {batch_indices, 1, batch_size});
             forwardPass();
             backProp(t);
-            epoch_cost += curr_cost;
             t++;
         }
-        std::cout<<"Epoch "<<epoch<<" | Avg. Cost Over Mini Batches "<<epoch_cost / num_batches<<"\n";
+        std::cout<<"Epoch "<<epoch<<" | Avg. Cost Over Mini Batches "<<epoch_cost.value(default_strm) / num_batches<<"\n";
     }
 }
 
 //predict an output by running a forward pass
 std::vector<float> NeuralNet::predict(const std::vector<float>& prediction_inputs, int num_predictions){
+    std::vector<float> outVec(outputSize*num_predictions);
     rmm::device_uvector<float> raw_input(prediction_inputs.size(), default_strm);
     CUDA_CHECK(cudaMemcpy(raw_input.data(), prediction_inputs.data(), prediction_inputs.size()*sizeof(float), cudaMemcpyHostToDevice));
-    // Transpose from sample-major (num_predictions x inputSize) to feature-major (inputSize x num_predictions)
-    rmm::device_uvector<float> transposed_pred(inputSize*num_predictions, default_strm);
-    gpu::transpose({raw_input.data(), num_predictions, inputSize}, {transposed_pred.data(), inputSize, num_predictions});
-    //same logic as forward pass
-    const float* prev = layers[0].getNextLayer(transposed_pred.data(), num_predictions);
-    const float* curr = nullptr;
-    for(int i = 1; i < layers.size(); i++){
-        curr = layers[i].getNextLayer(prev, num_predictions);
-        prev = curr;
+    rmm::device_uvector<float> transposed_pred(inputSize*batch_size, default_strm);
+    rmm::device_uvector<float> transposed_out(outputSize*batch_size, default_strm);
+    int num_batches = std::ceil(static_cast<float>(num_predictions) / batch_size);
+    for(int batch = 0; batch < num_batches; batch++){
+        //num_predictions may not be perfect multiple of previous batch_size, so make sure that in
+        //our last iteration we use the exact number of elements left, so we don't read garbage
+        int actual_batch_size = (batch + 1) * batch_size <= num_predictions ? batch_size : num_predictions - (batch * batch_size);
+        const float* batch_input = raw_input.data() + batch * batch_size * inputSize;
+        gpu::transpose({batch_input, actual_batch_size, inputSize}, {transposed_pred.data(), inputSize, actual_batch_size});
+        //same logic as forward pass
+        const float* prev = layers[0].getNextLayer(transposed_pred.data(), actual_batch_size);
+        const float* curr = nullptr;
+        for(int i = 1; i < layers.size(); i++){
+            curr = layers[i].getNextLayer(prev, actual_batch_size);
+            prev = curr;
+        }
+        // Transpose result from feature-major (outputSize x num_predictions) to sample-major (num_predictions x outputSize)
+        gpu::transpose({prev, outputSize, actual_batch_size}, {transposed_out.data(), actual_batch_size, outputSize});
+        CUDA_CHECK(cudaMemcpy(outVec.data() + batch * batch_size * outputSize, transposed_out.data(), outputSize*actual_batch_size*sizeof(float), cudaMemcpyDeviceToHost));
     }
-    // Transpose result from feature-major (outputSize x num_predictions) to sample-major (num_predictions x outputSize)
-    rmm::device_uvector<float> transposed_out(outputSize*num_predictions, default_strm);
-    gpu::transpose({prev, outputSize, num_predictions}, {transposed_out.data(), num_predictions, outputSize});
-    std::vector<float> outVec(outputSize*num_predictions);
-    CUDA_CHECK(cudaMemcpy(outVec.data(), transposed_out.data(), outputSize*num_predictions*sizeof(float), cudaMemcpyDeviceToHost));
     return outVec;
 }
 
