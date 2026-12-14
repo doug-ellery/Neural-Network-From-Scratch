@@ -1,47 +1,35 @@
-#include <vector>
-#include <string>
+#pragma once
+
 #include <cublas_v2.h>
-
-
-#ifndef LAYER_H
-#define LAYER_H
+#include <rmm/device_uvector.hpp>
+#include "DataLayouts.h"
+#include <random>
 
 class Layer{
-    float* weights, *biases;
-    int n_in, n_out, samples;
-    //activation and preactivation arrays that we'll get from computing the next layer
-    float* a, *z;
-    //gradients for the weights and biases
-    float* weight_gradients, *bias_gradients;
-    //delta array
-    float* delta;
+    rmm::device_uvector<float> weights, biases, a, z, weight_gradients, bias_gradients, delta, m_weights, v_weights, m_biases, v_biases;
+    int n_in, n_out;
     //For my forward pass logic, so I know whether or not to apply activation
     bool lastLayer;
-    //Adam optimization terms (momentum & variance for weights and biases)
-    float * m_weights, *v_weights, *m_biases, *v_biases;
     float beta_1, beta_2, epsilon;
 
-    std::string activation_func;
+    Activation_funcs activation_func;
 
     public:
         static cublasHandle_t handle;
-        Layer(int, int, int, bool, std::string, int);
-        Layer(Layer&& other) noexcept;
-        float* getNextLayer(float* prevLayer, int batch_size);
-        void getWeightGradients(float* delta_l, float* a_l_minus_one, int batch_size);
-        void getBiasGradients(float* delta_l, int batch_size);
-        float * getActivation();
-        float* getDelta(float* deltaLPlusOne, float* z_l, int batch_size);
-        float * returnDelta();
-        float* getZ();
-        void updateWeights(float learning_rate, int t);
-        void updateBiases(float learning_rate, int t);
-        ~Layer();
+        Layer(int, int, int, bool, Activation_funcs, unsigned long long);
+        //move constructor
+        Layer(Layer&& other) noexcept = default;
+        const float* getNextLayer(const float*, int);
+        void getWeightGradients(const float*, const float*, int);
+        void getBiasGradients(const float*, CMatF);
+        const float * getActivation() const;
+        const float* calculateDelta(const float*, const float*, int);
+        const float * getDelta() const;
+        const float* getZ() const;
+        void updateWeights(float, int);
+        void updateBiases(float, int);
 
-        //Don't allow layers to be copied, this causes wierd stuff to happen because we 
-        //have raw pointers that we use to free cuda memory, we want these pointers to ALWAYS be unique
+        //Don't allow layers to be copied, use std::move
         Layer(const Layer&) = delete;
         Layer& operator=(const Layer&) = delete;
 };
-
-#endif

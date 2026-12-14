@@ -1,137 +1,140 @@
 # Neural Network From Scratch
 
-A high-performance neural network implementation built from the ground up using **CUDA** and **C++**, leveraging GPU acceleration for efficient training and inference on the MNIST dataset.
+A fully connected neural network for MNIST handwritten-digit classification, written from scratch in **C++20 and CUDA**. Training runs entirely on the GPU: the data is copied to the device once, then shuffling, batching, forward and backward passes, and the Adam updates all happen on the GPU with no per-batch host round trips.
 
-## Overview
+The default network (2 hidden layers × 2048 nodes) reaches **~98.5% test accuracy** in about **6.5 seconds** for 30 epochs on an RTX 2070.
 
-This project implements a fully-connected feed-forward neural network with support for customizable architecture, multiple activation functions, and GPU-accelerated computations. The network is trained on the MNIST handwritten digit dataset and achieves 97-98% accuracy consistently through optimized CUDA kernels and cuBLAS operations.
+## Features
 
-### Key Features
+- **Custom CUDA kernels** for bias + activation (ReLU / tanh), numerically stable softmax, cross-entropy cost, backprop deltas, and Adam
+- **cuBLAS** SGEMM for every matrix multiply (forward pass, deltas, weight gradients, and bias gradients via a ones-vector GEMM)
+- **GPU-side shuffling and batching**: each epoch shuffles an index permutation with Thrust, and gather kernels build each mini-batch directly in the feature-major layout the GEMMs need
+- **RMM memory pool** for all device allocations, so there is no `cudaMalloc`/`cudaFree` in the training loop
+- **Cost accumulated on the GPU** and read back once per epoch, so there are no per-batch syncs
+- **Adam optimizer** with step learning-rate decay (halved every 10 epochs)
+- **He / Xavier weight initialization** with cuRAND
+- Optional **ensembling** of several independently initialized networks (majority vote)
 
-- **GPU-Accelerated Computation**: Leverages NVIDIA CUDA for matrix operations and neural network computations
-- **Customizable Architecture**: Easily configure number of hidden layers, nodes per layer, and activation functions
-- **Efficient Linear Algebra**: Uses cuBLAS library for high-performance matrix operations
-- **MNIST Dataset Support**: Built-in support for loading and processing MNIST training and test data
-- **Training & Inference**: Complete pipeline for training the network and evaluating test accuracy
-- **RELU Activation**: Implemented with optimized CUDA kernels
+## Requirements
 
-### Project Structure
+- Linux with an NVIDIA GPU of the **Turing generation (RTX 20-series) or newer**. CUDA 13 does not support older architectures.
+- NVIDIA driver **580 or newer** (the version CUDA 13 requires)
+- **CMake 3.24+**
+- A conda environment (Miniforge recommended) with the CUDA toolkit, compiler, and RMM
+
+### Creating the conda environment
+
+```bash
+conda create -n nn -c rapidsai -c conda-forge \
+    librmm=26.10 cuda-version=13.2 cuda-nvcc cuda-cudart-dev \
+    libcublas-dev libcurand-dev gxx=14
+conda activate nn
+```
+
+Thrust, CUB and libcu++ come with the CUDA toolkit and are header-only, so you don't need to install them separately.
+
+## Building
+
+All commands run from the repository root, **with the `nn` environment activated**:
+
+```bash
+conda activate nn
+cmake -S . -B build -DCMAKE_PREFIX_PATH=$CONDA_PREFIX
+cmake --build build -j
+```
+
+- `CMAKE_PREFIX_PATH=$CONDA_PREFIX` tells CMake to find RMM and the CUDA libraries in the conda environment.
+- The build type defaults to `Release` (`-O3`).
+- `CMAKE_CUDA_ARCHITECTURES` is set to `native`, so kernels are compiled for the GPU in the machine you build on.
+
+After the first configure, you only need `cmake --build build` to rebuild. CMake reconfigures automatically when `CMakeLists.txt` changes.
+
+## Running
+
+From the repository root:
+
+```bash
+./build/run
+```
+
+The MNIST files are opened with relative paths, so run the program from the repository root, not from inside `build/`. All four dataset files are included in the repo:
+
+- `train-images-idx3-ubyte`, `train-labels-idx1-ubyte`: 60,000 training samples
+- `t10k-images.idx3-ubyte`, `t10k-labels.idx1-ubyte`: 10,000 test samples
+
+### Example output
 
 ```
-├── main.cpp              # Entry point; loads MNIST data and runs training/testing
-├── NeuralNet.cu          # Core neural network implementation (forward pass, backprop)
-├── Layer.cu              # Individual layer computations and activations
-├── MyMatrix.cu           # Custom matrix math with CUDA kernels
-├── DataProcessing.cpp    # MNIST dataset loading and preprocessing
-├── CMakeLists.txt        # Build configuration with CUDA setup
-└── *.h                   # Corresponding header files
-```
+Network stats:
+Hidden Layers = 2
+Nodes per hidden layer = 2048
+Train begin
 
-## Building the Project
-
-### Prerequisites
-
-- **CUDA Toolkit**: Version 11.0 or higher
-- **CMake**: Version 3.24 or higher
-- **C++ Compiler**: GCC, Clang, or MSVC with C++11 support
-- **cuBLAS**: Included with CUDA Toolkit
-
-### Build/Run Instructions
-
-**IMPORTANT NOTICE FOR WINDOWS USER: Before you try and build, you need to run the devshell.bat script provided for you in the repo so that nvcc can find MSVC, to ensure devshell works, make sure you have Visual Studio + the desketop developement with C++ workload insatlled**
-
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/doug-ellery/Neural-Network-From-Scratch.git
-   cd Neural-Network-From-Scratch
-   ```
-
-2. **Configure with CMake**:
-   ```bash
-   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
-   ```
-
-3. **Build the project**:
-   ```bash
-   cmake --build build
-   ```
-
-4. **Run the executable**:
-   Windows:
-   ```bash
-   .\build\run.exe
-   ```
-   Linux:
-   ```bash
-   ./build/run
-   ```
-   Do not try to run from within build because then the program wont be able to open the MNIST files
-
-
-### Prerequisites for Execution
-
-You'll need the MNIST dataset files in your working directory:
-- `train-images-idx3-ubyte` - Training images
-- `train-labels-idx1-ubyte` - Training labels
-- `t10k-images.idx3-ubyte` - Test images
-- `t10k-labels.idx1-ubyte` - Test labels
-
-This is already in the repo that you will clone.
-
-### Execution
-
-The program will:
-1. Load MNIST training data (60,000 images)
-2. Initialize a neural network with 3 hidden layers of 128 nodes each
-3. Train the network on the training dataset
-4. Load test data (10,000 images)
-5. Evaluate accuracy on the test set
-6. Output final test accuracy percentage
-
-### Example Output
-```
-Epoch 0 | Avg. Cost Over Mini Batches 0.246144
-Epoch 1 | Avg. Cost Over Mini Batches 0.104006
-Epoch 2 | Avg. Cost Over Mini Batches 0.0701897
+Epoch 0 | Avg. Cost Over Mini Batches 0.40761
+Epoch 1 | Avg. Cost Over Mini Batches 0.0993534
 ...
-Epoch 29 | Avg. Cost Over Mini Batches 0.012921
-Test Accuracy: 97.95%
+Epoch 29 | Avg. Cost Over Mini Batches 0.000149242
+Test Accuracy: 98.42%
 ```
 
+## Configuration
 
-### NN Configuration
+| Setting | Where | Default |
+|---|---|---|
+| Hidden layers | `numHiddenLayers` in `main.cpp` | 2 |
+| Nodes per hidden layer | `nodesPerHiddenLayer` in `main.cpp` | 2048 |
+| Number of ensembled models | `numModels` in `main.cpp` | 1 |
+| Activation function | `Activation_funcs::ReLU` / `Tanh` in `main.cpp` | ReLU |
+| Batch size | `batch_size` in `NeuralNet.h` | 1024 |
+| Epochs | loop bound in `NeuralNet::train()` | 30 |
+| Learning rate | `NeuralNet` constructor | 0.001, halved every 10 epochs |
 
-Default configuration (customizable in `main.cpp`):
-- **Input Layer**: 784 neurons (28×28 pixel MNIST images)
-- **Hidden Layers**: 3 layers with 128 nodes each
-- **Output Layer**: 10 neurons (digits 0-9)
-- **Activation Function**: RELU
-- **Training Samples**: 60,000
-- **Test Samples**: 10,000
+## Benchmarks
 
-### GPU Memory Usage
+A sweep over network sizes on an RTX 2070. Each cell shows test accuracy and the time for training plus prediction, excluding data loading. These are single runs.
 
-The implementation efficiently manages GPU memory through custom matrix operations, with memory allocated for:
-- Network weights and biases
-- Intermediate activation values
-- Gradient computations during backpropagation
-- cuBLAS workspace
+| Hidden layers | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 |
+|---|---|---|---|---|---|---|---|
+| 1 | 97.16% / 0.57s | 97.86% / 0.54s | 98.08% / 0.64s | 98.19% / 0.80s | 98.27% / 1.26s | 98.37% / 2.09s | 98.40% / 3.63s |
+| 2 | 97.53% / 0.57s | 97.91% / 0.64s | 98.07% / 0.83s | 98.29% / 1.19s | 98.37% / 2.42s | 98.45% / 6.31s | 98.46% / 19.3s |
+| 3 | 97.38% / 0.64s | 97.95% / 0.76s | 98.13% / 1.04s | 98.25% / 1.61s | 98.20% / 3.65s | 98.44% / 10.8s | 98.64% / 35.8s |
 
-## Implementation Highlights
+Small networks are limited by kernel-launch overhead, so time barely changes with width. Above roughly 512 nodes the GEMMs dominate and time grows roughly with width². Accuracy levels off around 98.5%, which is typical for a fully connected network on raw MNIST.
 
-- **Custom CUDA Kernels**: Optimized kernels for activation functions (RELU, tanh, soft-max) and layer operations
-- **cuBLAS Integration**: High-performance matrix multiplication via NVIDIA's optimized BLAS library
-- **GPU Memory Management**: Efficient allocation and deallocation of GPU memory
-- **Batch Processing**: Supports batch training for improved GPU utilization
+Note: cuBLAS is set to `CUBLAS_TENSOR_OP_MATH`, which lets FP32 GEMMs use FP16 tensor-core math on Turing. This is faster but uses lower input precision.
 
-## Technology Stack
+## Project structure
 
-| Component | Technology |
-|-----------|-----------|
-| Computation | CUDA 11.0+ |
-| Build System | CMake 3.24+ |
-| Language | C++ 11 / CUDA C |
-| Breakdown | 73.9% CUDA, 25.1% C++, 1% CMake |
+```
+├── main.cpp             # Entry point: memory pool setup, data loading, training, evaluation
+├── NeuralNet.h/.cpp     # Network: training loop, forward pass, backprop, prediction
+├── Layer.h/.cpp         # One layer's weights, biases, activations, gradients and Adam state
+├── CudaInterface.h/.cu  # gpu:: namespace, the C++-facing wrappers around kernels, cuBLAS and Thrust
+├── Kernels.h/.cu        # CUDA kernels
+├── DataLayouts.h        # MatView (non-owning matrix view), activation enum, Adam parameters
+├── DataProcessing.h/.cpp# MNIST file parsing (IDX format), normalization, one-hot labels
+├── CudaChecks.h         # cudaCheck / cublasCheck error-checking helpers
+├── Stream.h             # Default CUDA stream used for RMM allocations
+└── CMakeLists.txt
+```
 
+`NeuralNet` and `Layer` are plain C++ and never launch kernels directly. All GPU work goes through the `gpu::` interface in `CudaInterface`.
 
+## Troubleshooting
 
+**`cudaErrorNoDevice: no CUDA-capable device is detected`** (and `nvidia-smi` fails)
+The NVIDIA kernel module isn't loaded. This usually happens after a kernel update that didn't install matching NVIDIA modules. Install the modules for the running kernel, for example `sudo apt install linux-modules-nvidia-<version>-open-$(uname -r)`, or reboot into the previous kernel. Then rebuild with `cmake --build build --clean-first` so that `-arch=native` detects the GPU again.
+
+**`fatal error: cuda_runtime.h: No such file or directory`**
+The build directory was configured without the conda environment active, so CMake picked up a system compiler or CUDA install. CMake caches its compiler choice, so start fresh:
+```bash
+conda activate nn
+rm -rf build
+cmake -S . -B build -DCMAKE_PREFIX_PATH=$CONDA_PREFIX
+```
+
+**`nvcc warning : Cannot find valid GPU for '-arch=native'`**
+nvcc couldn't see a GPU at build time. Check `nvidia-smi`, then rebuild with `--clean-first`.
+
+**`Failed to open: train-images-idx3-ubyte`**
+Run `./build/run` from the repository root, not from inside `build/`.
