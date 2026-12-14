@@ -2,8 +2,8 @@
 
 #include "DataLayouts.h"
 
-__global__ void weightHeInitializeKernel(float*, int, int, unsigned long);
-__global__ void weightXavierInitializeKernel(float*, int, int, unsigned long);
+__global__ void weightHeInitializeKernel(float*, int, int, unsigned long long);
+__global__ void weightXavierInitializeKernel(float*, int, int, unsigned long long);
 __global__ void costKernel(const float* __restrict__, const float* __restrict__, float* __restrict__, int, int);
 __global__ void startingDeltaKernel(const float* __restrict__, const float* __restrict__, float*, int, int);
 __global__ void reluPrimeKernel(const float* __restrict__, float* __restrict__, int, int);

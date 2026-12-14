@@ -14,7 +14,7 @@ static __device__ void getIndexJump(int& index, int& jump){
 }
 
 //Kernel to help initialize the weights for a layer, using He initialization
-__global__ void weightHeInitializeKernel(float* weights, int size, int n_in, unsigned long seed){
+__global__ void weightHeInitializeKernel(float* weights, int size, int n_in, unsigned long long seed){
     int index, jump;
     getIndexJump(index, jump);
     for(int i = index; i < size; i += jump){
@@ -32,7 +32,7 @@ __global__ void weightHeInitializeKernel(float* weights, int size, int n_in, uns
 }
 
 //very similar to the above kernel, but use sqrt(1.0/n_in), not 2.0
-__global__ void weightXavierInitializeKernel(float* weights, int size, int n_in, unsigned long seed){
+__global__ void weightXavierInitializeKernel(float* weights, int size, int n_in, unsigned long long seed){
     int index, jump;
     getIndexJump(index, jump);
     for(int i = index; i < size; i += jump){
@@ -142,12 +142,12 @@ __global__ void transposeKernel(const float* __restrict__ in, float* __restrict_
 }
 
 __global__ void finalizeHiddenLayerKernel(float* __restrict__ z, float* __restrict__ a, const float* __restrict__ biases, int rows, int cols, Activation_funcs af){
-    int index, jump, row = -1;
+    int index, jump;
     getIndexJump(index, jump);
     for(int i = index; i < rows*cols; i += jump){
         //z = rows x cols, biases = rows x 1 to save memory, so just figure out what 
         //row in z we are in then add that bias
-        row = i / cols;
+        int row = i / cols;
         z[i] += biases[row];
         //copy z into activation, don't activate z
         a[i] = z[i];
@@ -207,7 +207,7 @@ __global__ void iotaKernel(int* mat, int size){
 }
 
 //gather batch into feature major order, batch = input_size x batch_size
-__global__ void gatherBatchKernel(const float* src, float* batch, const int* indices, int input_size, int batch_size){
+__global__ void gatherBatchKernel(const float* __restrict__ src, float* __restrict__ batch, const int* __restrict__ indices, int input_size, int batch_size){
     int index, jump;
     getIndexJump(index, jump);
     for(int i = index; i < input_size * batch_size; i += jump){
@@ -220,7 +220,7 @@ __global__ void gatherBatchKernel(const float* src, float* batch, const int* ind
 }
 
 //gather batches outputs, but no transpose needed, just keep it in sample major order
-__global__ void gatherLabelsKernel(const float* src_outputs, float* batch_outputs, const int* indices, int output_size, int batch_size){
+__global__ void gatherLabelsKernel(const float* __restrict__ src_outputs, float* __restrict__ batch_outputs, const int* __restrict__ indices, int output_size, int batch_size){
     int index, jump;
     getIndexJump(index, jump);
     for(int i = index; i < output_size * batch_size; i += jump){

@@ -2,7 +2,6 @@
 #include "Layer.h"
 #include <iostream>
 #include "CudaInterface.h"
-#include <ctime>
 #include <cuda_runtime.h>
 #include <rmm/device_uvector.hpp>
 #include "Stream.h"
@@ -11,7 +10,7 @@
 
 cublasHandle_t Layer::handle;
 
-Layer::Layer(int nodesThisLayer, int nodesNextLayer, int numSamples, bool lastLayer, Activation_funcs activation_func, int index)
+Layer::Layer(int nodesThisLayer, int nodesNextLayer, int numSamples, bool lastLayer, Activation_funcs activation_func, unsigned long long seed)
 :weights(nodesThisLayer*nodesNextLayer, default_strm),
 biases(nodesNextLayer, default_strm),
 a(nodesNextLayer*numSamples, default_strm),
@@ -40,15 +39,12 @@ v_biases(nodesNextLayer, default_strm)
 
     
     //zero out this memory (weights aren't zeroed out because they are initialized below)
-    CUDA_CHECK(cudaMemset(biases.data(), 0.0, n_out * sizeof(float)));
-    CUDA_CHECK(cudaMemset(m_weights.data(), 0.0, n_in*n_out*sizeof(float)));
-    CUDA_CHECK(cudaMemset(v_weights.data(), 0.0, n_in*n_out*sizeof(float)));
-    CUDA_CHECK(cudaMemset(m_biases.data(), 0.0, n_out*sizeof(float)));
-    CUDA_CHECK(cudaMemset(v_biases.data(), 0.0, n_out*sizeof(float)));
+    cudaCheck(cudaMemset(biases.data(), 0, n_out * sizeof(float)));
+    cudaCheck(cudaMemset(m_weights.data(), 0, n_in*n_out*sizeof(float)));
+    cudaCheck(cudaMemset(v_weights.data(), 0, n_in*n_out*sizeof(float)));
+    cudaCheck(cudaMemset(m_biases.data(), 0, n_out*sizeof(float)));
+    cudaCheck(cudaMemset(v_biases.data(), 0, n_out*sizeof(float)));
 
-    //weights cannot, use He normal initialization because we are using ReLU for now as the activation function
-    //time has second-level precision, so use the index passed in to make sure layers constructed in the same second don't have the same seed
-    unsigned long seed = (unsigned long)time(NULL) + index;
     gpu::initializeWeights({weights.data(), n_out, n_in}, seed, activation_func);
 }
 

@@ -28,3 +28,8 @@ target_link_libraries(run
     CUDA::curand
     rmm::rmm
 )
+
+#set default build mode to release for optimized build
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()

@@ -9,9 +9,6 @@
 #include "Stream.h"
 #include "CudaInterface.h"
 #include "CudaChecks.h"
-#include <cmath>
-
-
 
 NeuralNet::NeuralNet(int numHiddenLayers, int nodesPerHiddenLayer, int inputSize, int outputSize, int numSamples, const std::vector<float>& data, const std::vector<float>& outputs, Activation_funcs activation_func)
 :inputs(inputSize*numSamples, default_strm),
@@ -28,33 +25,32 @@ epoch_cost(default_strm)
     this->inputSize = inputSize;
     this->activation_func = activation_func;
     learning_rate = 0.001f;
-    CUBLAS_CHECK(cublasCreate(&handle));
+    cublasCheck(cublasCreate(&handle));
 
-    //Enable tensor cores to be used
-    CUBLAS_CHECK(cublasSetMathMode(handle, CUBLAS_TENSOR_OP_MATH));
+    //Alloc FP16 tensor-core math (faster lower precision)
+    cublasCheck(cublasSetMathMode(handle, CUBLAS_TENSOR_OP_MATH));
     Layer::handle = handle;
     //fill all_ones with ones
     gpu::fill({all_ones.data(), batch_size, 1}, 1.0f);
     //fill indices
     gpu::iota({sample_indices.data(), numSamples, 1});
+    //random seed for std::shuffle and weight inits
+    std::random_device rd;
+    rng = std::mt19937{rd()};
     //create input layer weights
     layers.reserve(numHiddenLayers + 1);
-    layers.push_back(Layer(inputSize, nodesPerHiddenLayer, batch_size, false, activation_func, 0));
+    layers.push_back(Layer(inputSize, nodesPerHiddenLayer, batch_size, false, activation_func, rng()));
     int i = 0;
     //create hidden layer weights
     while(i < numHiddenLayers - 1){
-        layers.push_back(Layer(nodesPerHiddenLayer, nodesPerHiddenLayer, batch_size, false, activation_func, i + 1));
+        layers.push_back(Layer(nodesPerHiddenLayer, nodesPerHiddenLayer, batch_size, false, activation_func, rng()));
         i++;
     }
     //create weights that take us to output layer
-    layers.push_back(Layer(nodesPerHiddenLayer, outputSize, batch_size, true, activation_func, i + 1));
-    CUDA_CHECK(cudaMemcpy(inputs.data(), data.data(), inputSize * numSamples * sizeof(float), cudaMemcpyHostToDevice));
+    layers.push_back(Layer(nodesPerHiddenLayer, outputSize, batch_size, true, activation_func, rng()));
+    cudaCheck(cudaMemcpy(inputs.data(), data.data(), inputSize * numSamples * sizeof(float), cudaMemcpyHostToDevice));
     //get outputs onto GPU
-    CUDA_CHECK(cudaMemcpy(correctOutputs.data(), outputs.data(), outputSize*numSamples*sizeof(float), cudaMemcpyHostToDevice));
-    //random seed for std::shuffle
-    std::random_device rd;
-    rng = std::mt19937{rd()};
-
+    cudaCheck(cudaMemcpy(correctOutputs.data(), outputs.data(), outputSize*numSamples*sizeof(float), cudaMemcpyHostToDevice));
 }
 
 
@@ -123,13 +119,16 @@ void NeuralNet::backProp(int t){
 }
 
 void NeuralNet::train(){
-    //Adam needs this t variable that increments once per epoch
+    //Adam needs this t variable that increments once per batch
     int t = 1;
+    float lr_to_restore = learning_rate;
     int num_batches = numSamples / batch_size;
     for(int epoch = 0; epoch < 30; epoch++){
+        //lr decay
+        if(epoch > 0 && epoch % 10 == 0){learning_rate *= 0.5f;}
         //shuffle gpu indices
         gpu::shuffle({sample_indices.data(), numSamples, 1}, rng());
-        //whoever made this function name needs to be banned
+        //set cost to 0
         epoch_cost.set_value_to_zero_async(default_strm);
         for(int batch = 0; batch < num_batches; batch++){
             //get to correct spot in indices
@@ -148,16 +147,17 @@ void NeuralNet::train(){
         }
         std::cout<<"Epoch "<<epoch<<" | Avg. Cost Over Mini Batches "<<epoch_cost.value(default_strm) / num_batches<<"\n";
     }
+    learning_rate = lr_to_restore;
 }
 
 //predict an output by running a forward pass
 std::vector<float> NeuralNet::predict(const std::vector<float>& prediction_inputs, int num_predictions){
     std::vector<float> outVec(outputSize*num_predictions);
     rmm::device_uvector<float> raw_input(prediction_inputs.size(), default_strm);
-    CUDA_CHECK(cudaMemcpy(raw_input.data(), prediction_inputs.data(), prediction_inputs.size()*sizeof(float), cudaMemcpyHostToDevice));
+    cudaCheck(cudaMemcpy(raw_input.data(), prediction_inputs.data(), prediction_inputs.size()*sizeof(float), cudaMemcpyHostToDevice));
     rmm::device_uvector<float> transposed_pred(inputSize*batch_size, default_strm);
     rmm::device_uvector<float> transposed_out(outputSize*batch_size, default_strm);
-    int num_batches = std::ceil(static_cast<float>(num_predictions) / batch_size);
+    int num_batches = (num_predictions + batch_size - 1) / batch_size;
     for(int batch = 0; batch < num_batches; batch++){
         //num_predictions may not be perfect multiple of previous batch_size, so make sure that in
         //our last iteration we use the exact number of elements left, so we don't read garbage
@@ -173,12 +173,12 @@ std::vector<float> NeuralNet::predict(const std::vector<float>& prediction_input
         }
         // Transpose result from feature-major (outputSize x num_predictions) to sample-major (num_predictions x outputSize)
         gpu::transpose({prev, outputSize, actual_batch_size}, {transposed_out.data(), actual_batch_size, outputSize});
-        CUDA_CHECK(cudaMemcpy(outVec.data() + batch * batch_size * outputSize, transposed_out.data(), outputSize*actual_batch_size*sizeof(float), cudaMemcpyDeviceToHost));
+        cudaCheck(cudaMemcpy(outVec.data() + batch * batch_size * outputSize, transposed_out.data(), outputSize*actual_batch_size*sizeof(float), cudaMemcpyDeviceToHost));
     }
     return outVec;
 }
 
 NeuralNet::~NeuralNet(){
-    CUBLAS_CHECK(cublasDestroy(handle));
+    cublasCheck(cublasDestroy(handle));
 }
 

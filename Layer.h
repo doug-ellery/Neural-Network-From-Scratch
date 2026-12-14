@@ -3,10 +3,11 @@
 #include <cublas_v2.h>
 #include <rmm/device_uvector.hpp>
 #include "DataLayouts.h"
+#include <random>
 
 class Layer{
     rmm::device_uvector<float> weights, biases, a, z, weight_gradients, bias_gradients, delta, m_weights, v_weights, m_biases, v_biases;
-    int n_in, n_out, samples;
+    int n_in, n_out;
     //For my forward pass logic, so I know whether or not to apply activation
     bool lastLayer;
     float beta_1, beta_2, epsilon;
@@ -15,7 +16,7 @@ class Layer{
 
     public:
         static cublasHandle_t handle;
-        Layer(int, int, int, bool, Activation_funcs, int);
+        Layer(int, int, int, bool, Activation_funcs, unsigned long long);
         //move constructor
         Layer(Layer&& other) noexcept = default;
         const float* getNextLayer(const float*, int);

@@ -1,29 +1,24 @@
+#pragma once
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 #include <iostream>
 #include <cstdlib>
+#include <source_location>
 
-//Helper macros for CUDA
-#define CUDA_CHECK(call)                                                      \
-do {                                                                          \
-    cudaError_t err = call;                                                   \
-    if (err != cudaSuccess) {                                                 \
-        std::cerr << "CUDA ERROR\n"                                           \
-                  << "  File: " << __FILE__ << "\n"                           \
-                  << "  Line: " << __LINE__ << "\n"                           \
-                  << "  Call: " << #call << "\n"                              \
-                  << "  Code: " << err << "\n"                                \
-                  << "  Message: " << cudaGetErrorString(err) << std::endl;   \
-        exit(EXIT_FAILURE);                                                   \
-    }                                                                         \
-} while(0)
+//cuda checker for memsets mostly
+inline void cudaCheck(cudaError_t err, std::source_location loc = std::source_location::current()){
+    if(err != cudaSuccess){
+        std::cerr << "CUDA error: " << cudaGetErrorString(err)
+                << " at " << loc.file_name() << ":" << loc.line() << "\n";
+        std::exit(EXIT_FAILURE);
+    }
+}
 
-// Helper macro for cuBLAS errors
-#define CUBLAS_CHECK(call) \
-{ \
-    cublasStatus_t err = call; \
-    if(err != CUBLAS_STATUS_SUCCESS) { \
-        std::cerr << "cuBLAS Error at line " << __LINE__ << std::endl; \
-        exit(EXIT_FAILURE); \
-    } \
+//cublas checker
+inline void cublasCheck(cublasStatus_t status, std::source_location loc = std::source_location::current()){
+    if(status != CUBLAS_STATUS_SUCCESS){
+        std::cerr << "cuBLAS error: " << cublasGetStatusString(status)
+                << " at " << loc.file_name() << ":" << loc.line() << "\n";
+        std::exit(EXIT_FAILURE);
+    }
 }
