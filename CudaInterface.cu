@@ -75,7 +75,7 @@ void gpu::initializeWeights(MatF weights, unsigned long long seed, Activation_fu
 //cost function for after forward pass is ran (note cost is a scalar ie 1 x 1)
 void gpu::cost(CMatF preds, CMatF answers, MatF cost){
     int threadsPerBlock, numBlocks, numSamples = preds.cols, outputSize = preds.rows;
-    getThreadsBlocks(threadsPerBlock, numBlocks, preds.size());
+    getThreadsBlocks(threadsPerBlock, numBlocks, numSamples);
     costKernel<<<numBlocks, threadsPerBlock>>>(preds.data, answers.data, cost.data, numSamples, outputSize);
     cudaCheck(cudaGetLastError());
 }

@@ -53,12 +53,18 @@ __global__ void weightXavierInitializeKernel(float* weights, int size, int n_in,
 __global__ void costKernel(const float* __restrict__ predictions, const float* __restrict__ correctOnes, float* __restrict__ cost, int numSamples, int outputSize){
     int index, jump;
     getIndexJump(index, jump);
-    for(int i = index; i < numSamples*outputSize; i += jump){
-        // predictions is feature-major (outputSize x numSamples): class c = i/numSamples, sample s = i%numSamples
-        // correctOnes is sample-major (numSamples x outputSize): index s*outputSize + c
-        int c = i / numSamples;
-        int s = i % numSamples;
-        atomicAdd(cost, -(1.0f)/numSamples*(correctOnes[s * outputSize + c] * logf(predictions[i] + 1e-7f)));
+    //i = which sample
+    for(int i = index; i < numSamples; i += jump){
+        //c = which class
+        float sum = 0.0f;
+        for(int c = 0; c < outputSize; c++){
+            // predictions is feature-major (outputSize x numSamples)
+            // correctOnes is sample-major (numSamples x outputSize): index i*outputSize + c
+            if(correctOnes[i * outputSize + c] != 0.0f){
+                sum += -(1.0f)*(correctOnes[i * outputSize + c] * logf(predictions[c * numSamples + i] + 1e-7f));
+            }
+        }
+        atomicAdd(cost, sum/numSamples);
     }
 }
 
