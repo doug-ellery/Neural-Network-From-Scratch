@@ -1,7 +1,13 @@
 #pragma once
+#include <concepts>
+
+//concept for the only values my cuda kernels should be using (const int, int, const float, float)
+template<typename T>
+concept DeviceScalar = std::same_as<std::remove_cv_t<T>, int> || 
+                        std::same_as<std::remove_cv_t<T>, float>;
 
 //the non-owning view that I will use for all gpu memory in my cuda interface
-template<typename T>
+template<DeviceScalar T>
 struct MatView{
     T* data;
     int rows, cols;
